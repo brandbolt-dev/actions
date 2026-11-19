@@ -126,6 +126,7 @@ runs:
         # By name, never --to-latest: latest is now this PR's revision.
         if [ -n "$before" ]; then
           gcloud run services update-traffic "$SERVICE" "${where[@]}" --to-revisions="$before=100" --quiet
+          echo "Pinned serving revision: $before"
         else
           echo "::warning::No revision of $SERVICE served 100% before the deploy, so its traffic split was left as is."
         fi
