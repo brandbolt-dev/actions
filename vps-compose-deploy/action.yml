@@ -27,7 +27,7 @@ inputs:
 runs:
   using: composite
   steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v7
       with:
         persist-credentials: false
 
@@ -46,21 +46,16 @@ runs:
         set -euo pipefail
         : "${VPS_HOST:?}" "${VPS_USER:?}" "${SSH_KEY:?}" "${APP_IMAGE:?}" "${REGISTRY_TOKEN:?}"
         # Only pinned host keys are trusted, so there is no ssh-keyscan fallback.
-        : "${KNOWN_HOSTS:?}"
-
-        umask 077
-        dir=$(mktemp -d "$RUNNER_TEMP/ssh.XXXXXX")
-        trap 'rm -rf -- "$dir"' EXIT
-        printf '%s\n' "$SSH_KEY" > "$dir/key"
-        printf '%s\n' "$KNOWN_HOSTS" > "$dir/known_hosts"
-
-        opts=(-i "$dir/key" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes
-          -o "UserKnownHostsFile=$dir/known_hosts" -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=3)
-        target="$VPS_USER@$VPS_HOST"
+        [[ $KNOWN_HOSTS = *[![:space:]]* ]] || { echo "::error::known-hosts is empty"; exit 1; }
+        # ssh and scp would read a leading '-' as an option.
+        [[ $VPS_USER != -* && $VPS_HOST != -* ]] || { echo "::error::host and user must not start with '-'"; exit 1; }
 
         plain=()
         dirs=()
         set -f
+        for path in deploy/docker-compose.prod.yml deploy/deploy.sh $FILES; do
+          [ -e "$path" ] || { echo "::error::No such file '$path'"; exit 1; }
+        done
         for path in $FILES; do
           if [ ! -d "$path" ]; then plain+=("$path"); continue; fi
           path=${path%/}
@@ -69,15 +64,26 @@ runs:
         done
         set +f
 
-        scp "${opts[@]}" deploy/docker-compose.prod.yml "$target:app/docker-compose.yml"
-        scp "${opts[@]}" deploy/deploy.sh "${plain[@]}" "$target:app/"
+        umask 077
+        dir=$(mktemp -d "$RUNNER_TEMP/ssh.XXXXXX")
+        trap 'rm -rf -- "$dir"' EXIT
+        printf '%s\n' "$SSH_KEY" > "$dir/key"
+        printf '%s\n' "$KNOWN_HOSTS" > "$dir/known_hosts"
+
+        opts=(-i "$dir/key" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes
+          -o "UserKnownHostsFile=$dir/known_hosts" -o GlobalKnownHostsFile=/dev/null
+          -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=3)
+        target="$VPS_USER@$VPS_HOST"
+
+        scp "${opts[@]}" -- deploy/docker-compose.prod.yml "$target:app/docker-compose.yml"
+        scp "${opts[@]}" -- deploy/deploy.sh "${plain[@]}" "$target:app/"
         for path in "${dirs[@]}"; do
           name=${path##*/}
           printf -v cmd 'rm -rf -- app/%q' "$name"
-          ssh "${opts[@]}" "$target" "$cmd"
-          scp "${opts[@]}" -r "$path" "$target:app/$name"
+          ssh "${opts[@]}" -- "$target" "$cmd"
+          scp "${opts[@]}" -r -- "$path" "$target:app/$name"
         done
 
         # The token goes over stdin so it never shows in the box's process table.
         printf -v cmd 'APP_IMAGE=%q GHCR_USER=%q bash app/deploy.sh' "$APP_IMAGE" "$GITHUB_ACTOR"
-        printf '%s' "$REGISTRY_TOKEN" | ssh "${opts[@]}" "$target" "$cmd"
+        printf '%s' "$REGISTRY_TOKEN" | ssh "${opts[@]}" -- "$target" "$cmd"
