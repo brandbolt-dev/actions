@@ -25,7 +25,12 @@ runs:
         set -euo pipefail
         : "${CF_ZONE_ID:?}" "${CF_PURGE_API_KEY:?}"
         body=$(jq -nc --arg files "$FILES" '[$files | scan("\\S+")] | if length > 0 then {files: .} else {purge_everything: true} end')
-        curl -sSf --max-time 30 -X POST "https://api.cloudflare.com/client/v4/zones/$CF_ZONE_ID/purge_cache" \
+        response=$(curl -sS --max-time 30 -X POST "https://api.cloudflare.com/client/v4/zones/$CF_ZONE_ID/purge_cache" \
           -H "Authorization: Bearer $CF_PURGE_API_KEY" \
           -H 'Content-Type: application/json' \
-          --data "$body" | jq -e '.success' >/dev/null
+          --data "$body") || response=
+        if ! jq -e '.success == true' <<<"$response" >/dev/null 2>&1; then
+          echo '::error::Cloudflare purge failed'
+          printf '%s\n' "$response" >&2
+          exit 1
+        fi
