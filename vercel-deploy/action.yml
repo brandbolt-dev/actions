@@ -1,5 +1,5 @@
 name: Vercel deploy
-description: Prebuilt Vercel deploy with pr-N.dev.<apex> previews, a dev.<apex> alias, Cloudflare purge on main, and preview teardown when the PR closes.
+description: Prebuilt Vercel deploy with pr-N.dev.<apex> previews, a dev.<apex> alias, and preview teardown when the PR closes.
 
 inputs:
   apex:
@@ -14,12 +14,6 @@ inputs:
   vercel-project-id:
     description: Vercel project id
     required: true
-  cloudflare-token:
-    description: Cloudflare token with Cache Purge; with cloudflare-zone-id, purges the zone after a production deploy
-    default: ''
-  cloudflare-zone-id:
-    description: Cloudflare zone id
-    default: ''
   node-version:
     description: Node version to build with
     default: '22'
@@ -106,20 +100,6 @@ runs:
         gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" \
           --edit-last --create-if-none \
           --body "$body"
-
-    - name: Purge Cloudflare cache
-      if: github.ref == 'refs/heads/main' && github.event.action != 'closed'
-      shell: bash
-      env:
-        CF_PURGE_API_KEY: ${{ inputs.cloudflare-token }}
-        CF_ZONE_ID: ${{ inputs.cloudflare-zone-id }}
-      run: |
-        set -euo pipefail
-        if [ -z "$CF_ZONE_ID" ] || [ -z "$CF_PURGE_API_KEY" ]; then
-          echo "::warning::Cloudflare purge not configured, skipping"
-          exit 0
-        fi
-        bash "$GITHUB_ACTION_PATH/../cloudflare-purge/purge.sh"
 
     - name: Remove preview
       if: github.event.action == 'closed'
