@@ -1,0 +1,83 @@
+name: VPS compose deploy
+description: Ship a Docker Compose app's deploy files to a VPS over SSH and run its deploy.sh with a registry token.
+
+inputs:
+  host:
+    description: VPS hostname or IP
+    required: true
+  user:
+    description: SSH user that owns the app, which lives in ~/app
+    required: true
+  ssh-key:
+    description: Private SSH key for the user
+    required: true
+  known-hosts:
+    description: known_hosts lines for the VPS, the only host keys trusted
+    required: true
+  image:
+    description: Image deploy.sh rolls out, e.g. ghcr.io/org/app:<sha>
+    required: true
+  files:
+    description: Extra whitespace-separated files or directories shipped into app/ next to deploy.sh, where a directory replaces its remote copy
+    default: ''
+  registry-token:
+    description: Registry token piped to deploy.sh on stdin
+    default: ${{ github.token }}
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/checkout@v4
+      with:
+        persist-credentials: false
+
+    # Composite actions have no post hook, so the key is written and removed within this one step.
+    - name: Ship and deploy
+      shell: bash
+      env:
+        VPS_HOST: ${{ inputs.host }}
+        VPS_USER: ${{ inputs.user }}
+        SSH_KEY: ${{ inputs.ssh-key }}
+        KNOWN_HOSTS: ${{ inputs.known-hosts }}
+        APP_IMAGE: ${{ inputs.image }}
+        FILES: ${{ inputs.files }}
+        REGISTRY_TOKEN: ${{ inputs.registry-token }}
+      run: |
+        set -euo pipefail
+        : "${VPS_HOST:?}" "${VPS_USER:?}" "${SSH_KEY:?}" "${APP_IMAGE:?}" "${REGISTRY_TOKEN:?}"
+        # Only pinned host keys are trusted, so there is no ssh-keyscan fallback.
+        : "${KNOWN_HOSTS:?}"
+
+        umask 077
+        dir=$(mktemp -d "$RUNNER_TEMP/ssh.XXXXXX")
+        trap 'rm -rf -- "$dir"' EXIT
+        printf '%s\n' "$SSH_KEY" > "$dir/key"
+        printf '%s\n' "$KNOWN_HOSTS" > "$dir/known_hosts"
+
+        opts=(-i "$dir/key" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes
+          -o "UserKnownHostsFile=$dir/known_hosts" -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=3)
+        target="$VPS_USER@$VPS_HOST"
+
+        plain=()
+        dirs=()
+        set -f
+        for path in $FILES; do
+          if [ ! -d "$path" ]; then plain+=("$path"); continue; fi
+          path=${path%/}
+          case ${path##*/} in ''|.|..) echo "::error::Cannot ship directory '$path'"; exit 1 ;; esac
+          dirs+=("$path")
+        done
+        set +f
+
+        scp "${opts[@]}" deploy/docker-compose.prod.yml "$target:app/docker-compose.yml"
+        scp "${opts[@]}" deploy/deploy.sh "${plain[@]}" "$target:app/"
+        for path in "${dirs[@]}"; do
+          name=${path##*/}
+          printf -v cmd 'rm -rf -- app/%q' "$name"
+          ssh "${opts[@]}" "$target" "$cmd"
+          scp "${opts[@]}" -r "$path" "$target:app/$name"
+        done
+
+        # The token goes over stdin so it never shows in the box's process table.
+        printf -v cmd 'APP_IMAGE=%q GHCR_USER=%q bash app/deploy.sh' "$APP_IMAGE" "$GITHUB_ACTOR"
+        printf '%s' "$REGISTRY_TOKEN" | ssh "${opts[@]}" "$target" "$cmd"
