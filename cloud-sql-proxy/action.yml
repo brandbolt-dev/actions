@@ -96,9 +96,10 @@ runs:
           fi
           : "${password:?$PASSWORD_SECRET is empty}"
           password_enc=$(enc "$password")
-          echo "::add-mask::$password"
-          # The percent-encoded copy is what lands in DATABASE_URL, and the raw mask doesn't cover it.
-          echo "::add-mask::$password_enc"
+          # The runner unescapes %25, %0D and %0A in add-mask data, so a bare echo garbles % and masks only the first line.
+          mask() { local v=${1//'%'/%25}; v=${v//$'\r'/%0D}; echo "::add-mask::${v//$'\n'/%0A}"; }
+          mask "$password"
+          mask "$password_enc"
           auth+=":$password_enc"
         fi
 
