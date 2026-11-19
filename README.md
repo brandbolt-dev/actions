@@ -4,7 +4,7 @@ Shared GitHub Actions steps for BrandBolt repos.
 
 | Action | Does |
 | --- | --- |
-| `vercel-deploy` | Prebuilt Vercel deploy: prod on `main`, `dev.<apex>` on `dev`, `pr-N.dev.<apex>` per PR with a shareable bypass link, preview teardown when the PR closes. Fails if source maps land in public output. Optional `packages-token` (reads `@brandbolt-dev` packages from GitHub Packages) and `sentry-auth-token` (source-map upload during the build) |
+| `vercel-deploy` | Prebuilt Vercel deploy: prod on `main`, `dev.<apex>` on `dev`, `pr-N.dev.<apex>` per PR linked in a PR comment, preview teardown when the PR closes. Fails if source maps land in public output. Optional `packages-token` (reads `@brandbolt-dev` packages from GitHub Packages) and `sentry-auth-token` (source-map upload during the build) |
 | `purge-cloudflare-cache` | Purges the given URLs (`files`), or the whole zone when `files` is empty. A missing token fails the step, so callers who want best-effort set `continue-on-error: true` |
 | `vps-compose-deploy` | Ships `deploy/docker-compose.prod.yml`, `deploy/deploy.sh` and any extra `files` to `~/app` on a VPS over SSH, then runs `deploy.sh` with a registry token on stdin |
 | `cloud-sql-proxy` | Starts a checksum-verified Cloud SQL Auth Proxy on `127.0.0.1` and, given a `database`, exports `DATABASE_URL`. `google-github-actions/auth` and `setup-gcloud` must run first |
@@ -48,6 +48,8 @@ jobs:
           token: ${{ secrets.CF_PURGE_API_KEY }}
           zone-id: ${{ vars.CF_ZONE_ID }}
 ```
+
+- The PR comment carries only the preview URL, so a protected preview still asks for a Vercel login.
 
 ### Purge Cloudflare cache
 
