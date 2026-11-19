@@ -1,5 +1,5 @@
 name: Purge Cloudflare cache
-description: Purges everything cached in a Cloudflare zone.
+description: Purges the given URLs from a Cloudflare zone's cache, or everything in the zone when none are given.
 
 inputs:
   token:
@@ -8,6 +8,9 @@ inputs:
   zone-id:
     description: Cloudflare zone id
     required: true
+  files:
+    description: Whitespace-separated URLs to purge. When empty, everything cached in the zone is purged.
+    default: ''
 
 runs:
   using: composite
@@ -17,10 +20,12 @@ runs:
       env:
         CF_PURGE_API_KEY: ${{ inputs.token }}
         CF_ZONE_ID: ${{ inputs.zone-id }}
+        FILES: ${{ inputs.files }}
       run: |
         set -euo pipefail
         : "${CF_ZONE_ID:?}" "${CF_PURGE_API_KEY:?}"
-        curl -sSf -X POST "https://api.cloudflare.com/client/v4/zones/$CF_ZONE_ID/purge_cache" \
+        body=$(jq -nc --arg files "$FILES" '[$files | scan("\\S+")] | if length > 0 then {files: .} else {purge_everything: true} end')
+        curl -sSf --max-time 30 -X POST "https://api.cloudflare.com/client/v4/zones/$CF_ZONE_ID/purge_cache" \
           -H "Authorization: Bearer $CF_PURGE_API_KEY" \
           -H 'Content-Type: application/json' \
-          --data '{"purge_everything":true}' | jq -e '.success' >/dev/null
+          --data "$body" | jq -e '.success' >/dev/null
