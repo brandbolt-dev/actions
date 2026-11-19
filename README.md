@@ -4,7 +4,7 @@ Shared GitHub Actions steps for BrandBolt repos.
 
 | Action | Does |
 | --- | --- |
-| `vercel-deploy` | Prebuilt Vercel deploy: prod on `main`, `dev.<apex>` on `dev`, `pr-N.dev.<apex>` per PR with a shareable bypass link, preview teardown when the PR closes. Fails if source maps land in public output. Optional `packages-token` (GitHub Packages) and `sentry-auth-token` |
+| `vercel-deploy` | Prebuilt Vercel deploy: prod on `main`, `dev.<apex>` on `dev`, `pr-N.dev.<apex>` per PR linked in a PR comment, preview teardown when the PR closes. Fails if source maps land in public output. Optional `packages-token` (reads `@brandbolt-dev` packages from GitHub Packages) and `sentry-auth-token` (source-map upload during the build) |
 | `purge-cloudflare-cache` | Purges a whole Cloudflare zone |
 
 ## Usage
