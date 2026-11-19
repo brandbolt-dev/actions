@@ -60,7 +60,7 @@ runs:
         PR: ${{ github.event.pull_request.number }}
       run: |
         set -euo pipefail
-        npm i -g vercel@latest
+        npm i -g vercel@66.2.0
 
         if [ "$GITHUB_REF" = refs/heads/main ]; then
           target=production; prod=--prod; domain=
@@ -111,7 +111,7 @@ runs:
         set -euo pipefail
         # Without both ids, vercel list spans every project in the team.
         : "${VERCEL_ORG_ID:?}" "${VERCEL_PROJECT_ID:?}"
-        npm i -g vercel@66.1.0
+        npm i -g vercel@66.2.0
 
         domain="pr-$PR.dev.$WEBSITE_APEX"
         vercel alias remove "$domain" --confirm-name "$domain" --token="$VERCEL_TOKEN" || true
