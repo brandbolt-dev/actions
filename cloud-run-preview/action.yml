@@ -181,12 +181,13 @@ runs:
             issue_number,
             per_page: 100,
           });
-          // GITHUB_TOKEN cannot read /user, and it posts as github-actions[bot].
+          // App and Actions tokens cannot read /user, but always comment as a bot.
           const login = await github.rest.users.getAuthenticated().then(
             ({ data }) => data.login,
-            () => 'github-actions[bot]'
+            () => null
           );
-          const existing = comments.find((c) => c.user?.login === login && c.body?.includes(marker));
+          const ours = (c) => (login ? c.user?.login === login : c.user?.type === 'Bot');
+          const existing = comments.find((c) => ours(c) && c.body?.includes(marker));
           if (existing) {
             await github.rest.issues.updateComment({ owner, repo, comment_id: existing.id, body });
           } else {
