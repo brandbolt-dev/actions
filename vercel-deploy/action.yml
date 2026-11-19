@@ -17,6 +17,12 @@ inputs:
   node-version:
     description: Node version to build with
     default: '22'
+  packages-token:
+    description: Token that can read @brandbolt-dev packages on GitHub Packages
+    default: ''
+  sentry-auth-token:
+    description: Sentry token for uploading source maps during the build
+    default: ''
   github-token:
     description: Token used to comment the preview link on the PR
     default: ${{ github.token }}
@@ -38,6 +44,7 @@ runs:
       with:
         node-version: ${{ inputs.node-version }}
         cache: 'pnpm'
+        registry-url: ${{ inputs.packages-token && 'https://npm.pkg.github.com' || '' }}
 
     - name: Build and deploy
       id: deploy
@@ -48,6 +55,8 @@ runs:
         VERCEL_TOKEN: ${{ inputs.vercel-token }}
         VERCEL_ORG_ID: ${{ inputs.vercel-org-id }}
         VERCEL_PROJECT_ID: ${{ inputs.vercel-project-id }}
+        NODE_AUTH_TOKEN: ${{ inputs.packages-token }}
+        SENTRY_AUTH_TOKEN: ${{ inputs.sentry-auth-token }}
         PR: ${{ github.event.pull_request.number }}
       run: |
         set -euo pipefail
@@ -65,6 +74,7 @@ runs:
 
         vercel pull --yes --environment="$target" --token="$VERCEL_TOKEN"
         vercel build $prod --token="$VERCEL_TOKEN"
+        if find .vercel/output/static -name '*.map' | grep .; then echo '::error::Source maps in public output'; exit 1; fi
         url=$(vercel deploy --prebuilt $prod ${PR:+--meta pr=$PR} --archive=tgz --token="$VERCEL_TOKEN")
 
         if [ -n "$domain" ]; then
