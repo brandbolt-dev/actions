@@ -1,0 +1,145 @@
+name: Vercel deploy
+description: Prebuilt Vercel deploy with pr-N.dev.<apex> previews, a dev.<apex> alias, Cloudflare purge on main, and preview teardown when the PR closes.
+
+inputs:
+  apex:
+    description: Site apex domain, e.g. cellamd.com
+    required: true
+  vercel-token:
+    description: Vercel API token
+    required: true
+  vercel-org-id:
+    description: Vercel team id
+    required: true
+  vercel-project-id:
+    description: Vercel project id
+    required: true
+  cloudflare-token:
+    description: Cloudflare token with Cache Purge; with cloudflare-zone-id, purges the zone after a production deploy
+    default: ''
+  cloudflare-zone-id:
+    description: Cloudflare zone id
+    default: ''
+  node-version:
+    description: Node version to build with
+    default: '22'
+  github-token:
+    description: Token used to comment the preview link on the PR
+    default: ${{ github.token }}
+
+outputs:
+  url:
+    description: Deployed URL, or the alias when one was set
+    value: ${{ steps.deploy.outputs.url }}
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/checkout@v4
+      if: github.event.action != 'closed'
+    - uses: pnpm/action-setup@v4
+      if: github.event.action != 'closed'
+    - uses: actions/setup-node@v4
+      if: github.event.action != 'closed'
+      with:
+        node-version: ${{ inputs.node-version }}
+        cache: 'pnpm'
+
+    - name: Build and deploy
+      id: deploy
+      if: github.event.action != 'closed'
+      shell: bash
+      env:
+        WEBSITE_APEX: ${{ inputs.apex }}
+        VERCEL_TOKEN: ${{ inputs.vercel-token }}
+        VERCEL_ORG_ID: ${{ inputs.vercel-org-id }}
+        VERCEL_PROJECT_ID: ${{ inputs.vercel-project-id }}
+        PR: ${{ github.event.pull_request.number }}
+      run: |
+        set -euo pipefail
+        npm i -g vercel@latest
+
+        if [ "$GITHUB_REF" = refs/heads/main ]; then
+          target=production; prod=--prod; domain=
+        elif [ -n "$PR" ]; then
+          target=preview; prod=; domain="pr-$PR.dev.$WEBSITE_APEX"
+        elif [ "$GITHUB_REF" = refs/heads/dev ]; then
+          target=preview; prod=; domain="dev.$WEBSITE_APEX"
+        else
+          target=preview; prod=; domain=
+        fi
+
+        vercel pull --yes --environment="$target" --token="$VERCEL_TOKEN"
+        vercel build $prod --token="$VERCEL_TOKEN"
+        url=$(vercel deploy --prebuilt $prod ${PR:+--meta pr=$PR} --archive=tgz --token="$VERCEL_TOKEN")
+
+        if [ -n "$domain" ]; then
+          vercel alias set "$url" "$domain" --token="$VERCEL_TOKEN"
+          url="https://$domain"
+        fi
+
+        echo "url=$url" >> "$GITHUB_OUTPUT"
+        echo "[$url]($url)" >> "$GITHUB_STEP_SUMMARY"
+
+    - name: Comment preview on PR
+      if: github.event_name == 'pull_request' && github.event.action != 'closed'
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+        VERCEL_TOKEN: ${{ inputs.vercel-token }}
+        VERCEL_ORG_ID: ${{ inputs.vercel-org-id }}
+        VERCEL_PROJECT_ID: ${{ inputs.vercel-project-id }}
+        URL: ${{ steps.deploy.outputs.url }}
+        PR: ${{ github.event.pull_request.number }}
+      run: |
+        set -euo pipefail
+        body="Preview: $URL"
+        secret=$(curl -sSf -H "Authorization: Bearer $VERCEL_TOKEN" \
+          "https://api.vercel.com/v9/projects/$VERCEL_PROJECT_ID?teamId=$VERCEL_ORG_ID" |
+          jq -r 'first(.protectionBypass // {} | to_entries[] | select(.value.scope == "automation-bypass") | .key)') || true
+        if [ -n "$secret" ]; then
+          echo "::add-mask::$secret"
+          body+=$'\n'"Shareable link: $URL/?x-vercel-protection-bypass=$secret&x-vercel-set-bypass-cookie=true"
+        else
+          echo "::warning::No automation bypass secret available, posting the preview link only"
+        fi
+        gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" \
+          --edit-last --create-if-none \
+          --body "$body"
+
+    - name: Purge Cloudflare cache
+      if: github.ref == 'refs/heads/main' && github.event.action != 'closed'
+      shell: bash
+      env:
+        CF_PURGE_API_KEY: ${{ inputs.cloudflare-token }}
+        CF_ZONE_ID: ${{ inputs.cloudflare-zone-id }}
+      run: |
+        set -euo pipefail
+        if [ -z "$CF_ZONE_ID" ] || [ -z "$CF_PURGE_API_KEY" ]; then
+          echo "::warning::Cloudflare purge not configured, skipping"
+          exit 0
+        fi
+        bash "$GITHUB_ACTION_PATH/../cloudflare-purge/purge.sh"
+
+    - name: Remove preview
+      if: github.event.action == 'closed'
+      shell: bash
+      env:
+        WEBSITE_APEX: ${{ inputs.apex }}
+        VERCEL_TOKEN: ${{ inputs.vercel-token }}
+        VERCEL_ORG_ID: ${{ inputs.vercel-org-id }}
+        VERCEL_PROJECT_ID: ${{ inputs.vercel-project-id }}
+        PR: ${{ github.event.pull_request.number }}
+      run: |
+        set -euo pipefail
+        # Without both ids, vercel list spans every project in the team.
+        : "${VERCEL_ORG_ID:?}" "${VERCEL_PROJECT_ID:?}"
+        npm i -g vercel@66.1.0
+
+        domain="pr-$PR.dev.$WEBSITE_APEX"
+        vercel alias remove "$domain" --confirm-name "$domain" --token="$VERCEL_TOKEN" || true
+
+        urls=$(vercel list --environment preview --meta pr="$PR" --limit 100 --json --token="$VERCEL_TOKEN" | jq -r '.deployments[] | select(.target != "production") | .url')
+        for url in $urls; do
+          vercel remove "$url" --safe --confirm-name "$url" --token="$VERCEL_TOKEN" || true
+        done

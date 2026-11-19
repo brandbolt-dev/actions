@@ -1,0 +1,20 @@
+name: Cloudflare purge
+description: Purges everything cached in a Cloudflare zone.
+
+inputs:
+  token:
+    description: Cloudflare token with Cache Purge
+    required: true
+  zone-id:
+    description: Cloudflare zone id
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Purge
+      shell: bash
+      env:
+        CF_PURGE_API_KEY: ${{ inputs.token }}
+        CF_ZONE_ID: ${{ inputs.zone-id }}
+      run: bash "$GITHUB_ACTION_PATH/purge.sh"
