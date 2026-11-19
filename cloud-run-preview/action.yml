@@ -72,10 +72,11 @@ runs:
         : "${PR:?cloud-run-preview only runs on pull_request events}"
         gcloud auth configure-docker "${IMAGE%%/*}" --quiet
 
+        # read with the default IFS trims each line, so indented and blank lines are harmless.
         build_args=()
-        while IFS= read -r arg; do
-          build_args+=(--build-arg "$arg")
-        done < <(grep . <<<"$BUILD_ARGS" || true)
+        while read -r arg; do
+          if [ -n "$arg" ]; then build_args+=(--build-arg "$arg"); fi
+        done <<<"$BUILD_ARGS"
 
         docker buildx build \
           --platform linux/amd64 \
@@ -102,15 +103,17 @@ runs:
         set -euo pipefail
         tag="pr-$PR"
         where=(--region="$REGION" --project="$PROJECT")
-        mapfile -t deploy_flags < <(grep . <<<"$DEPLOY_FLAGS" || true)
-        for flag in "${deploy_flags[@]}"; do
+        deploy_flags=()
+        while read -r flag; do
           case $flag in
+            '') ;;
             --region | --region=* | --project | --project=*)
               echo "::error::Set region and project through the action's inputs, not deploy-flags: $flag"
               exit 1
               ;;
+            *) deploy_flags+=("$flag") ;;
           esac
-        done
+        done <<<"$DEPLOY_FLAGS"
 
         # What the service serves now, so the preview cannot become it.
         before=$(gcloud run services describe "$SERVICE" "${where[@]}" --format=json |
