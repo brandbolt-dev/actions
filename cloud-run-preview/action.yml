@@ -30,7 +30,7 @@ inputs:
     description: When set, the preview URL is https://pr-N.<preview-domain> instead of the run.app tag URL
     default: ''
   deploy-flags:
-    description: Extra gcloud run deploy arguments, one per line, passed through as is; --region and --project are rejected, use the inputs
+    description: Extra gcloud run deploy arguments, one per line, passed through as is; --region, --regions and --project are rejected, use the inputs
     default: ''
   comment:
     description: Extra markdown appended below the PR comment's table
@@ -107,7 +107,7 @@ runs:
         while read -r flag; do
           case $flag in
             '') ;;
-            --region | --region=* | --project | --project=*)
+            --region | --region=* | --regions | --regions=* | --project | --project=*)
               echo "::error::Set region and project through the action's inputs, not deploy-flags: $flag"
               exit 1
               ;;
