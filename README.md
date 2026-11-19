@@ -4,8 +4,8 @@ Shared GitHub Actions steps for BrandBolt repos.
 
 | Action | Does |
 | --- | --- |
-| `vercel-deploy` | Prebuilt Vercel deploy: prod on `main`, `dev.<apex>` on `dev`, `pr-N.dev.<apex>` per PR with a shareable bypass link, Cloudflare purge after prod, preview teardown when the PR closes |
-| `cloudflare-purge` | Purges a whole Cloudflare zone |
+| `vercel-deploy` | Prebuilt Vercel deploy: prod on `main`, `dev.<apex>` on `dev`, `pr-N.dev.<apex>` per PR with a shareable bypass link, preview teardown when the PR closes. Fails if source maps land in public output. Optional `packages-token` (GitHub Packages) and `sentry-auth-token` |
+| `purge-cloudflare-cache` | Purges a whole Cloudflare zone |
 
 ## Usage
 
@@ -37,8 +37,11 @@ jobs:
           vercel-token: ${{ secrets.VERCEL_TOKEN }}
           vercel-org-id: ${{ secrets.VERCEL_ORG_ID }}
           vercel-project-id: ${{ secrets.VERCEL_PROJECT_ID }}
-          cloudflare-token: ${{ secrets.CF_PURGE_API_KEY }}
-          cloudflare-zone-id: ${{ vars.CF_ZONE_ID }}
+      - uses: brandbolt-dev/actions/purge-cloudflare-cache@v1
+        if: github.ref == 'refs/heads/main' && github.event.action != 'closed'
+        with:
+          token: ${{ secrets.CF_PURGE_API_KEY }}
+          zone-id: ${{ vars.CF_ZONE_ID }}
 ```
 
 ```yaml
@@ -54,7 +57,7 @@ jobs:
   purge:
     runs-on: ubuntu-latest
     steps:
-      - uses: brandbolt-dev/actions/cloudflare-purge@v1
+      - uses: brandbolt-dev/actions/purge-cloudflare-cache@v1
         with:
           token: ${{ secrets.CF_PURGE_API_KEY }}
           zone-id: ${{ vars.CF_ZONE_ID }}
