@@ -197,8 +197,9 @@ runs:
         tag="pr-$PR"
         where=(--region="$REGION" --project="$PROJECT")
 
+        # spec, not status: a deploy cancelled by this close may have set the tag without becoming ready.
         tagged=$(gcloud run services describe "$SERVICE" "${where[@]}" --format=json |
-          jq -r --arg tag "$tag" 'first(.status.traffic[]? | select(.tag == $tag) | .revisionName) // empty')
+          jq -r --arg tag "$tag" 'first(.spec.traffic[]? | select(.tag == $tag) | .revisionName // "the latest revision") // empty')
         if [ -z "$tagged" ]; then
           echo "::notice::$SERVICE has no $tag tag; nothing to remove."
           exit 0
