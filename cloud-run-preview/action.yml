@@ -30,7 +30,7 @@ inputs:
     description: When set, the preview URL is https://pr-N.<preview-domain> instead of the run.app tag URL
     default: ''
   deploy-flags:
-    description: Extra gcloud run deploy arguments, one per line, passed through as is
+    description: Extra gcloud run deploy arguments, one per line, passed through as is; --region and --project are rejected, use the inputs
     default: ''
   comment:
     description: Extra markdown appended below the PR comment's table
@@ -103,15 +103,24 @@ runs:
         tag="pr-$PR"
         where=(--region="$REGION" --project="$PROJECT")
         mapfile -t deploy_flags < <(grep . <<<"$DEPLOY_FLAGS" || true)
+        for flag in "${deploy_flags[@]}"; do
+          case $flag in
+            --region | --region=* | --project | --project=*)
+              echo "::error::Set region and project through the action's inputs, not deploy-flags: $flag"
+              exit 1
+              ;;
+          esac
+        done
 
         # What the service serves now, so the preview cannot become it.
         before=$(gcloud run services describe "$SERVICE" "${where[@]}" --format=json |
           jq -r 'first(.status.traffic[]? | select(.percent == 100) | .revisionName) // empty')
 
         # --no-traffic, or the tagged revision takes over the service's hostname.
-        gcloud run deploy "$SERVICE" "${where[@]}" \
+        gcloud run deploy "$SERVICE" \
           --image="$IMAGE:$tag-$GITHUB_SHA" \
           "${deploy_flags[@]}" \
+          "${where[@]}" \
           --tag="$tag" --no-traffic --quiet
 
         # By name, never --to-latest: latest is now this PR's revision.
