@@ -74,6 +74,7 @@ runs:
 
         vercel pull --yes --environment="$target" --token="$VERCEL_TOKEN"
         vercel build $prod --token="$VERCEL_TOKEN"
+        test -d .vercel/output/static || { echo '::error::.vercel/output/static is missing after the build'; exit 1; }
         if find .vercel/output/static -name '*.map' | grep .; then echo '::error::Source maps in public output'; exit 1; fi
         url=$(vercel deploy --prebuilt $prod ${PR:+--meta pr=$PR} --archive=tgz --token="$VERCEL_TOKEN")
 
