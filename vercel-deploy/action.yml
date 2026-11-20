@@ -60,7 +60,7 @@ runs:
         PR: ${{ github.event.pull_request.number }}
       run: |
         set -euo pipefail
-        npm i -g vercel@latest
+        npm i -g vercel@66.2.0
 
         if [ "$GITHUB_REF" = refs/heads/main ]; then
           target=production; prod=--prod; domain=
@@ -90,26 +90,13 @@ runs:
       shell: bash
       env:
         GH_TOKEN: ${{ inputs.github-token }}
-        VERCEL_TOKEN: ${{ inputs.vercel-token }}
-        VERCEL_ORG_ID: ${{ inputs.vercel-org-id }}
-        VERCEL_PROJECT_ID: ${{ inputs.vercel-project-id }}
         URL: ${{ steps.deploy.outputs.url }}
         PR: ${{ github.event.pull_request.number }}
       run: |
         set -euo pipefail
-        body="Preview: $URL"
-        secret=$(curl -sSf -H "Authorization: Bearer $VERCEL_TOKEN" \
-          "https://api.vercel.com/v9/projects/$VERCEL_PROJECT_ID?teamId=$VERCEL_ORG_ID" |
-          jq -r 'first(.protectionBypass // {} | to_entries[] | select(.value.scope == "automation-bypass") | .key)') || true
-        if [ -n "$secret" ]; then
-          echo "::add-mask::$secret"
-          body+=$'\n'"Shareable link: $URL/?x-vercel-protection-bypass=$secret&x-vercel-set-bypass-cookie=true"
-        else
-          echo "::warning::No automation bypass secret available, posting the preview link only"
-        fi
         gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" \
           --edit-last --create-if-none \
-          --body "$body"
+          --body "Preview: $URL"
 
     - name: Remove preview
       if: github.event.action == 'closed'
@@ -124,7 +111,7 @@ runs:
         set -euo pipefail
         # Without both ids, vercel list spans every project in the team.
         : "${VERCEL_ORG_ID:?}" "${VERCEL_PROJECT_ID:?}"
-        npm i -g vercel@66.1.0
+        npm i -g vercel@66.2.0
 
         domain="pr-$PR.dev.$WEBSITE_APEX"
         vercel alias remove "$domain" --confirm-name "$domain" --token="$VERCEL_TOKEN" || true
