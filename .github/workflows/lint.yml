@@ -1,0 +1,33 @@
+name: Lint
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  shellcheck:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Shellcheck every composite run step
+        run: |
+          set -euo pipefail
+          out=$(mktemp -d)
+          for action in */action.yml; do
+            name=$(dirname "$action")
+            count=$(yq '.runs.steps | length' "$action")
+            for i in $(seq 0 $((count - 1))); do
+              if [ "$(yq ".runs.steps[$i] | has(\"run\")" "$action")" = true ]; then
+                {
+                  echo '#!/usr/bin/env bash'
+                  yq ".runs.steps[$i].run" "$action" | sed -E 's/\$\{\{[^}]*\}\}/EXPR/g'
+                } > "$out/$name-$i.sh"
+              fi
+            done
+          done
+          shellcheck -S warning "$out"/*.sh

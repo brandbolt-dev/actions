@@ -1,0 +1,124 @@
+name: Cloud Run deploy
+description: Deploys an image to a Cloud Run service, optionally routes all traffic to it, and reports the latest ready revision and the traffic split.
+
+inputs:
+  workload-identity-provider:
+    description: Full Workload Identity Provider resource name
+    required: true
+  service-account:
+    description: Service account to impersonate through Workload Identity Federation
+    required: true
+  project:
+    description: GCP project id
+    required: true
+  service:
+    description: Cloud Run service to deploy, created on first deploy
+    required: true
+  image:
+    description: Image reference with a tag or digest, e.g. the cloud-run-build `image` output; an untagged path is rejected rather than resolved to :latest
+    required: true
+  region:
+    description: Cloud Run region
+    default: us-central1
+  deploy-flags:
+    description: Extra gcloud run deploy arguments, one per line, passed through as is; --image, --region, --regions and --project are rejected, use the inputs
+    default: ''
+  to-latest:
+    description: When true, send all traffic to the latest revision after deploying, undoing a pin left by a zero-traffic preview; every job that changes this service's traffic must share one concurrency group with cancel-in-progress false
+    default: 'false'
+
+outputs:
+  url:
+    description: Service URL
+    value: ${{ steps.deploy.outputs.url }}
+  revision:
+    description: Latest ready revision after the deploy, which serves traffic only when the summary says so
+    value: ${{ steps.deploy.outputs.revision }}
+
+runs:
+  using: composite
+  steps:
+    - uses: google-github-actions/auth@v3
+      with:
+        project_id: ${{ inputs.project }}
+        workload_identity_provider: ${{ inputs.workload-identity-provider }}
+        service_account: ${{ inputs.service-account }}
+    - uses: google-github-actions/setup-gcloud@v3
+      with:
+        skip_install: true
+
+    - name: Deploy
+      id: deploy
+      shell: bash
+      env:
+        PROJECT: ${{ inputs.project }}
+        REGION: ${{ inputs.region }}
+        SERVICE: ${{ inputs.service }}
+        IMAGE: ${{ inputs.image }}
+        DEPLOY_FLAGS: ${{ inputs.deploy-flags }}
+        TO_LATEST: ${{ inputs.to-latest }}
+      run: |
+        set -euo pipefail
+        : "${PROJECT:?project is required}" "${REGION:?region is required}" "${SERVICE:?service is required}" "${IMAGE:?image is required}"
+        if [[ $IMAGE != *@sha256:* && ${IMAGE##*/} != *:* ]]; then
+          echo "::error::image needs a tag or digest, got: $IMAGE"
+          exit 1
+        fi
+        case $TO_LATEST in
+          true | false) ;;
+          *)
+            echo "::error::to-latest must be true or false, got: $TO_LATEST"
+            exit 1
+            ;;
+        esac
+
+        where=(--region="$REGION" --project="$PROJECT")
+        deploy_flags=()
+        while read -r flag; do
+          case $flag in
+            '') ;;
+            --image | --image=* | --region | --region=* | --regions | --regions=* | --project | --project=*)
+              echo "::error::Set image, region and project through the action's inputs, not deploy-flags: $flag"
+              exit 1
+              ;;
+            *) deploy_flags+=("$flag") ;;
+          esac
+        done <<<"$DEPLOY_FLAGS"
+
+        gcloud run deploy "$SERVICE" \
+          --image="$IMAGE" \
+          "${deploy_flags[@]}" \
+          "${where[@]}" \
+          --quiet
+
+        if [ "$TO_LATEST" = true ]; then
+          gcloud run services update-traffic "$SERVICE" "${where[@]}" --to-latest --quiet
+        fi
+
+        # Reporting only: the rollout already landed, so a describe failure must not turn it red.
+        described=$(gcloud run services describe "$SERVICE" "${where[@]}" --format=json) || described='{}'
+        url=$(jq -r '.status.url // empty' <<<"$described")
+        revision=$(jq -r '.status.latestReadyRevisionName // empty' <<<"$described")
+        traffic=$(jq -r '.status.traffic[]? | "- \(.percent // 0)% to `\(.revisionName // "latest")`\(if .tag then " (tag `\(.tag)`)" else "" end)"' <<<"$described")
+        serving=$(jq -r --arg r "$revision" '[.status.traffic[]? | select(.revisionName == $r) | .percent // 0] | add // 0' <<<"$described")
+
+        if [ -z "$revision" ]; then
+          echo "::warning::Could not read $SERVICE after the deploy, so its revision and traffic are unknown."
+        elif [ "$serving" = 0 ]; then
+          echo "::warning::$revision receives no traffic because $SERVICE's traffic is pinned. Set to-latest: true or move traffic by hand."
+        fi
+        if [ -n "$traffic" ]; then printf '%s\n' "$traffic"; fi
+
+        echo "url=$url" >> "$GITHUB_OUTPUT"
+        echo "revision=$revision" >> "$GITHUB_OUTPUT"
+        {
+          echo "### Deployed \`$SERVICE\`"
+          echo ""
+          echo "- Image: \`$IMAGE\`"
+          echo "- Revision: \`${revision:-unknown}\`${revision:+ (${serving}% of traffic)}"
+          echo "- URL: ${url:-unavailable}"
+          echo ""
+          echo "Traffic:"
+          echo ""
+          echo "${traffic:-- unknown}"
+        } >> "$GITHUB_STEP_SUMMARY"

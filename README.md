@@ -6,6 +6,8 @@ Shared GitHub Actions steps for BrandBolt repos.
 | --- | --- |
 | `vercel-deploy` | Prebuilt Vercel deploy: prod on `main`, `dev.<apex>` on `dev`, `pr-N.dev.<apex>` per PR linked in a PR comment, preview teardown when the PR closes. Fails if source maps land in public output. Optional `packages-token` (reads `@brandbolt-dev` packages from GitHub Packages) and `sentry-auth-token` (source-map upload during the build) |
 | `purge-cloudflare-cache` | Purges a whole Cloudflare zone |
+| `cloud-run-build` | Builds a `linux/amd64` image from the caller's checkout and pushes it to Artifact Registry under one or more tags, authenticating through Workload Identity Federation with a short-lived token (no credentials file in the build context). Outputs the image pinned by digest. `build-args` must never carry secrets |
+| `cloud-run-deploy` | Deploys a tagged or digest-pinned image to a Cloud Run service with pass-through `deploy-flags`, optionally routes all traffic to the new revision (`to-latest`), warns when the new revision gets no traffic, and outputs the URL and revision |
 
 ## Usage
 
@@ -61,6 +63,40 @@ jobs:
         with:
           token: ${{ secrets.CF_PURGE_API_KEY }}
           zone-id: ${{ vars.CF_ZONE_ID }}
+```
+
+A Cloud Run deploy must never be cancelled mid-run, or `to-latest` can be skipped after the new revision is created. Every job that changes the service's traffic, previews included, shares one `concurrency` group with `cancel-in-progress: false`.
+
+```yaml
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    concurrency:
+      group: cloud-run-my-app-dev
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+      - id: build
+        uses: brandbolt-dev/actions/cloud-run-build@v1
+        with:
+          workload-identity-provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service-account: ${{ vars.GCP_DEPLOY_SA }}
+          image: us-central1-docker.pkg.dev/my-project/my-repo/my-app
+          dockerfile: docker/Dockerfile.prod
+      - uses: brandbolt-dev/actions/cloud-run-deploy@v1
+        with:
+          workload-identity-provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service-account: ${{ vars.GCP_DEPLOY_SA }}
+          project: my-project
+          service: my-app-dev
+          image: ${{ steps.build.outputs.image }}
+          to-latest: true
+          deploy-flags: |
+            --min-instances=0
+            --update-env-vars=NODE_ENV=production
 ```
 
 ## Releasing

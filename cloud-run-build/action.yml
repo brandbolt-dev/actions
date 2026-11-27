@@ -1,0 +1,93 @@
+name: Cloud Run build
+description: Builds a linux/amd64 image from the checked-out repo and pushes it to Artifact Registry under each given tag.
+
+inputs:
+  workload-identity-provider:
+    description: Full Workload Identity Provider resource name
+    required: true
+  service-account:
+    description: Service account to impersonate through Workload Identity Federation
+    required: true
+  image:
+    description: Artifact Registry repository path without a tag, e.g. us-central1-docker.pkg.dev/<project>/<repo>/<name>
+    required: true
+  tags:
+    description: Tags to push, one per line
+    default: ${{ github.sha }}
+  dockerfile:
+    description: Dockerfile path; the build context is the workspace root, which the caller checks out first
+    default: Dockerfile
+  build-args:
+    description: Docker build args, one KEY=VALUE per line; never secrets, since build args are kept in the image history
+    default: ''
+
+outputs:
+  image:
+    description: Pushed image pinned by digest (<image>@sha256:...), ready for cloud-run-deploy
+    value: ${{ steps.build.outputs.image }}
+
+runs:
+  using: composite
+  steps:
+    # An access token instead of a credentials file, so no gha-creds-*.json lands in the build context.
+    - id: auth
+      uses: google-github-actions/auth@v3
+      with:
+        workload_identity_provider: ${{ inputs.workload-identity-provider }}
+        service_account: ${{ inputs.service-account }}
+        token_format: access_token
+        create_credentials_file: false
+
+    - name: Log in to Artifact Registry
+      shell: bash
+      env:
+        IMAGE: ${{ inputs.image }}
+        TOKEN: ${{ steps.auth.outputs.access_token }}
+      run: |
+        set -euo pipefail
+        : "${IMAGE:?image is required}"
+        docker login -u oauth2accesstoken --password-stdin "https://${IMAGE%%/*}" <<<"$TOKEN"
+
+    - uses: docker/setup-buildx-action@v3
+
+    - name: Build and push
+      id: build
+      shell: bash
+      env:
+        IMAGE: ${{ inputs.image }}
+        TAGS: ${{ inputs.tags }}
+        DOCKERFILE: ${{ inputs.dockerfile }}
+        BUILD_ARGS: ${{ inputs.build-args }}
+      run: |
+        set -euo pipefail
+        tag_args=()
+        while read -r tag; do
+          if [ -n "$tag" ]; then tag_args+=(-t "$IMAGE:$tag"); fi
+        done <<<"$TAGS"
+        if [ ${#tag_args[@]} -eq 0 ]; then
+          echo '::error::tags is empty'
+          exit 1
+        fi
+
+        build_args=()
+        while read -r arg; do
+          if [ -n "$arg" ]; then build_args+=(--build-arg "$arg"); fi
+        done <<<"$BUILD_ARGS"
+
+        meta="$RUNNER_TEMP/cloud-run-build-$GITHUB_RUN_ID-$RANDOM.json"
+        docker buildx build \
+          --platform linux/amd64 \
+          --provenance=false \
+          -f "$DOCKERFILE" \
+          "${build_args[@]}" \
+          "${tag_args[@]}" \
+          --metadata-file "$meta" \
+          --push \
+          .
+
+        digest=$(jq -r '."containerimage.digest" // empty' "$meta")
+        if [ -z "$digest" ]; then
+          echo '::error::The build pushed no digest'
+          exit 1
+        fi
+        echo "image=$IMAGE@$digest" >> "$GITHUB_OUTPUT"
