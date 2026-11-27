@@ -52,40 +52,22 @@ runs:
   steps:
     - uses: actions/checkout@v7
       if: github.event.action != 'closed'
+    - id: build
+      if: github.event.action != 'closed'
+      uses: brandbolt-dev/actions/cloud-run-build@v1
+      with:
+        workload-identity-provider: ${{ inputs.workload-identity-provider }}
+        service-account: ${{ inputs.service-account }}
+        image: ${{ inputs.image }}
+        dockerfile: ${{ inputs.dockerfile }}
+        build-args: ${{ inputs.build-args }}
+        tags: pr-${{ github.event.pull_request.number }}-${{ github.sha }}
     - uses: google-github-actions/auth@v3
       with:
         project_id: ${{ inputs.project }}
         workload_identity_provider: ${{ inputs.workload-identity-provider }}
         service_account: ${{ inputs.service-account }}
     - uses: google-github-actions/setup-gcloud@v3
-
-    - name: Build and push
-      if: github.event.action != 'closed'
-      shell: bash
-      env:
-        IMAGE: ${{ inputs.image }}
-        DOCKERFILE: ${{ inputs.dockerfile }}
-        BUILD_ARGS: ${{ inputs.build-args }}
-        PR: ${{ github.event.pull_request.number }}
-      run: |
-        set -euo pipefail
-        : "${PR:?cloud-run-preview only runs on pull_request events}"
-        gcloud auth configure-docker "${IMAGE%%/*}" --quiet
-
-        # read with the default IFS trims each line, so indented and blank lines are harmless.
-        build_args=()
-        while read -r arg; do
-          if [ -n "$arg" ]; then build_args+=(--build-arg "$arg"); fi
-        done <<<"$BUILD_ARGS"
-
-        docker buildx build \
-          --platform linux/amd64 \
-          --provenance=false \
-          -f "$DOCKERFILE" \
-          "${build_args[@]}" \
-          -t "$IMAGE:pr-$PR-$GITHUB_SHA" \
-          --push \
-          .
 
     - name: Deploy tagged revision
       id: deploy
@@ -95,20 +77,21 @@ runs:
         PROJECT: ${{ inputs.project }}
         REGION: ${{ inputs.region }}
         SERVICE: ${{ inputs.service }}
-        IMAGE: ${{ inputs.image }}
+        IMAGE: ${{ steps.build.outputs.image }}
         PREVIEW_DOMAIN: ${{ inputs.preview-domain }}
         DEPLOY_FLAGS: ${{ inputs.deploy-flags }}
         PR: ${{ github.event.pull_request.number }}
       run: |
         set -euo pipefail
+        : "${PR:?cloud-run-preview only runs on pull_request events}"
         tag="pr-$PR"
         where=(--region="$REGION" --project="$PROJECT")
         deploy_flags=()
         while read -r flag; do
           case $flag in
             '') ;;
-            --region | --region=* | --regions | --regions=* | --project | --project=*)
-              echo "::error::Set region and project through the action's inputs, not deploy-flags: $flag"
+            --image | --image=* | --region | --region=* | --regions | --regions=* | --project | --project=*)
+              echo "::error::Set image, region and project through the action's inputs, not deploy-flags: $flag"
               exit 1
               ;;
             *) deploy_flags+=("$flag") ;;
@@ -121,7 +104,7 @@ runs:
 
         # --no-traffic, or the tagged revision takes over the service's hostname.
         gcloud run deploy "$SERVICE" \
-          --image="$IMAGE:$tag-$GITHUB_SHA" \
+          --image="$IMAGE" \
           "${deploy_flags[@]}" \
           "${where[@]}" \
           --tag="$tag" --no-traffic --quiet
