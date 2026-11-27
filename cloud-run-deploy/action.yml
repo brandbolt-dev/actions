@@ -21,7 +21,7 @@ inputs:
     description: Cloud Run region
     default: us-central1
   deploy-flags:
-    description: Extra gcloud run deploy arguments, one per line, passed through as is; --image, --region, --regions and --project are rejected, use the inputs
+    description: Extra gcloud run deploy arguments, one per line, passed through as is; --image, --region, --regions and --project are rejected, use the inputs; with --no-traffic the new revision is a candidate the caller promotes itself
     default: ''
   to-latest:
     description: When true, send all traffic to the latest revision after deploying, undoing a pin left by a zero-traffic preview; every job that changes this service's traffic must share one concurrency group with cancel-in-progress false
@@ -74,6 +74,7 @@ runs:
 
         where=(--region="$REGION" --project="$PROJECT")
         deploy_flags=()
+        no_traffic=false
         while read -r flag; do
           case $flag in
             '') ;;
@@ -81,9 +82,17 @@ runs:
               echo "::error::Set image, region and project through the action's inputs, not deploy-flags: $flag"
               exit 1
               ;;
+            --no-traffic)
+              no_traffic=true
+              deploy_flags+=("$flag")
+              ;;
             *) deploy_flags+=("$flag") ;;
           esac
         done <<<"$DEPLOY_FLAGS"
+        if [ "$no_traffic" = true ] && [ "$TO_LATEST" = true ]; then
+          echo '::error::--no-traffic and to-latest contradict each other, pick one'
+          exit 1
+        fi
 
         gcloud run deploy "$SERVICE" \
           --image="$IMAGE" \
@@ -104,7 +113,7 @@ runs:
 
         if [ -z "$revision" ]; then
           echo "::warning::Could not read $SERVICE after the deploy, so its revision and traffic are unknown."
-        elif [ "$serving" = 0 ]; then
+        elif [ "$serving" = 0 ] && [ "$no_traffic" = false ]; then
           echo "::warning::$revision receives no traffic because $SERVICE's traffic is pinned. Set to-latest: true or move traffic by hand."
         fi
         if [ -n "$traffic" ]; then printf '%s\n' "$traffic"; fi
