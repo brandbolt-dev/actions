@@ -1,0 +1,205 @@
+name: Cloud Run preview
+description: Per-PR tagged, zero-traffic Cloud Run revision with a sticky PR comment, and tag removal when the PR closes.
+
+inputs:
+  workload-identity-provider:
+    description: Full Workload Identity Provider resource name
+    required: true
+  service-account:
+    description: Service account to impersonate through Workload Identity Federation
+    required: true
+  project:
+    description: GCP project id
+    required: true
+  service:
+    description: Dev or staging Cloud Run service to tag the preview on, never production, since previews inherit its env vars and secrets
+    required: true
+  image:
+    description: Artifact Registry image path without a tag, e.g. us-central1-docker.pkg.dev/<project>/<repo>/<name>
+    required: true
+  region:
+    description: Cloud Run region
+    default: us-central1
+  dockerfile:
+    description: Dockerfile path; the build context is the repo root
+    default: Dockerfile
+  build-args:
+    description: Docker build args, one KEY=VALUE per line
+    default: ''
+  preview-domain:
+    description: When set, the preview URL is https://pr-N.<preview-domain> instead of the run.app tag URL
+    default: ''
+  deploy-flags:
+    description: Extra gcloud run deploy arguments, one per line, passed through as is; --region, --regions and --project are rejected, use the inputs
+    default: ''
+  comment:
+    description: Extra markdown appended below the PR comment's table
+    default: ''
+  github-token:
+    description: Token used to comment the preview link on the PR
+    default: ${{ github.token }}
+
+outputs:
+  url:
+    description: Preview URL, on preview-domain when set, else the run.app tag URL
+    value: ${{ steps.deploy.outputs.url }}
+  tag-url:
+    description: run.app URL of the tagged revision
+    value: ${{ steps.deploy.outputs.tag-url }}
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/checkout@v7
+      if: github.event.action != 'closed'
+    - id: build
+      if: github.event.action != 'closed'
+      uses: brandbolt-dev/actions/cloud-run-build@v1
+      with:
+        workload-identity-provider: ${{ inputs.workload-identity-provider }}
+        service-account: ${{ inputs.service-account }}
+        image: ${{ inputs.image }}
+        dockerfile: ${{ inputs.dockerfile }}
+        build-args: ${{ inputs.build-args }}
+        tags: pr-${{ github.event.pull_request.number }}-${{ github.sha }}
+    - uses: google-github-actions/auth@v3
+      with:
+        project_id: ${{ inputs.project }}
+        workload_identity_provider: ${{ inputs.workload-identity-provider }}
+        service_account: ${{ inputs.service-account }}
+    - uses: google-github-actions/setup-gcloud@v3
+
+    - name: Deploy tagged revision
+      id: deploy
+      if: github.event.action != 'closed'
+      shell: bash
+      env:
+        PROJECT: ${{ inputs.project }}
+        REGION: ${{ inputs.region }}
+        SERVICE: ${{ inputs.service }}
+        IMAGE: ${{ steps.build.outputs.image }}
+        PREVIEW_DOMAIN: ${{ inputs.preview-domain }}
+        DEPLOY_FLAGS: ${{ inputs.deploy-flags }}
+        PR: ${{ github.event.pull_request.number }}
+      run: |
+        set -euo pipefail
+        : "${PR:?cloud-run-preview only runs on pull_request events}"
+        tag="pr-$PR"
+        where=(--region="$REGION" --project="$PROJECT")
+        deploy_flags=()
+        while read -r flag; do
+          case $flag in
+            '') ;;
+            --image | --image=* | --region | --region=* | --regions | --regions=* | --project | --project=*)
+              echo "::error::Set image, region and project through the action's inputs, not deploy-flags: $flag"
+              exit 1
+              ;;
+            *) deploy_flags+=("$flag") ;;
+          esac
+        done <<<"$DEPLOY_FLAGS"
+
+        # What the service serves now, so the preview cannot become it.
+        before=$(gcloud run services describe "$SERVICE" "${where[@]}" --format=json |
+          jq -r 'first(.status.traffic[]? | select(.percent == 100) | .revisionName) // empty')
+
+        # --no-traffic, or the tagged revision takes over the service's hostname.
+        gcloud run deploy "$SERVICE" \
+          --image="$IMAGE" \
+          "${deploy_flags[@]}" \
+          "${where[@]}" \
+          --tag="$tag" --no-traffic --quiet
+
+        # By name, never --to-latest: latest is now this PR's revision.
+        if [ -n "$before" ]; then
+          gcloud run services update-traffic "$SERVICE" "${where[@]}" --to-revisions="$before=100" --quiet
+          echo "Pinned serving revision: $before"
+        else
+          echo "::warning::No revision of $SERVICE served 100% before the deploy, so its traffic split was left as is."
+        fi
+
+        tag_url=$(gcloud run services describe "$SERVICE" "${where[@]}" --format=json |
+          jq -r --arg tag "$tag" 'first(.status.traffic[]? | select(.tag == $tag) | .url) // empty')
+        if [ -z "$tag_url" ]; then
+          echo "::error::$SERVICE has no $tag tag after the deploy."
+          exit 1
+        fi
+        url=${PREVIEW_DOMAIN:+https://$tag.$PREVIEW_DOMAIN}
+        url=${url:-$tag_url}
+
+        echo "url=$url" >> "$GITHUB_OUTPUT"
+        echo "tag-url=$tag_url" >> "$GITHUB_OUTPUT"
+        echo "[$url]($url)" >> "$GITHUB_STEP_SUMMARY"
+
+    - name: Comment preview on PR
+      if: github.event.action != 'closed'
+      uses: actions/github-script@v9
+      env:
+        PREVIEW_URL: ${{ steps.deploy.outputs.url }}
+        TAG_URL: ${{ steps.deploy.outputs.tag-url }}
+        HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        ACTOR: ${{ github.actor }}
+        EXTRA: ${{ inputs.comment }}
+      with:
+        github-token: ${{ inputs.github-token }}
+        script: |
+          const { PREVIEW_URL, TAG_URL, HEAD_SHA, ACTOR, EXTRA } = process.env;
+          const { owner, repo } = context.repo;
+          const issue_number = context.issue.number;
+          const marker = '<!-- cloudrun-preview -->';
+          const body = [
+            marker,
+            '### 🚀 Preview deployed',
+            '',
+            '| | |',
+            '| --- | --- |',
+            `| **Preview** | ${PREVIEW_URL} |`,
+            `| **Cloud Run URL** | ${TAG_URL} |`,
+            `| **Commit** | [\`${HEAD_SHA.slice(0, 7)}\`](${context.serverUrl}/${owner}/${repo}/commit/${HEAD_SHA}) |`,
+            `| **Deployed by** | [@${ACTOR}](${context.serverUrl}/${ACTOR}) |`,
+            ...(EXTRA.trim() ? ['', EXTRA.trim()] : []),
+          ].join('\n');
+          const comments = await github.paginate(github.rest.issues.listComments, {
+            owner,
+            repo,
+            issue_number,
+            per_page: 100,
+          });
+          // App and Actions tokens cannot read /user, but always comment as a bot.
+          const login = await github.rest.users.getAuthenticated().then(
+            ({ data }) => data.login,
+            () => null
+          );
+          const ours = (c) => (login ? c.user?.login === login : c.user?.type === 'Bot');
+          const existing = comments.find((c) => ours(c) && c.body?.includes(marker));
+          if (existing) {
+            await github.rest.issues.updateComment({ owner, repo, comment_id: existing.id, body });
+          } else {
+            await github.rest.issues.createComment({ owner, repo, issue_number, body });
+          }
+
+    - name: Remove preview tag
+      if: github.event.action == 'closed'
+      shell: bash
+      env:
+        PROJECT: ${{ inputs.project }}
+        REGION: ${{ inputs.region }}
+        SERVICE: ${{ inputs.service }}
+        PR: ${{ github.event.pull_request.number }}
+      run: |
+        set -euo pipefail
+        tag="pr-$PR"
+        where=(--region="$REGION" --project="$PROJECT")
+
+        # spec, not status: a deploy cancelled by this close may have set the tag without becoming ready.
+        tagged=$(gcloud run services describe "$SERVICE" "${where[@]}" --format=json |
+          jq -r --arg tag "$tag" 'first(.spec.traffic[]? | select(.tag == $tag) | .revisionName // "the latest revision") // empty')
+        if [ -z "$tagged" ]; then
+          echo "::notice::$SERVICE has no $tag tag; nothing to remove."
+          exit 0
+        fi
+
+        # Tags pin their revision forever, so a leftover one counts toward the 1000-revision ceiling.
+        if ! gcloud run services update-traffic "$SERVICE" "${where[@]}" --remove-tags="$tag" --quiet; then
+          echo "::error::$tag still pins $tagged. Remove it by hand: gcloud run services update-traffic $SERVICE --region=$REGION --project=$PROJECT --remove-tags=$tag"
+          exit 1
+        fi
