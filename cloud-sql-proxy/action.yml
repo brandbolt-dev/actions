@@ -1,0 +1,106 @@
+name: Cloud SQL Auth Proxy
+description: Starts a checksum-verified Cloud SQL Auth Proxy on 127.0.0.1 and, given a database, exports DATABASE_URL. Run google-github-actions/auth and setup-gcloud first.
+
+inputs:
+  instance:
+    description: Cloud SQL instance connection name, e.g. project:region:instance
+    required: true
+  port:
+    description: Local port the proxy listens on
+    default: '5432'
+  auto-iam-authn:
+    description: Log database users in with the proxy's IAM credentials instead of a password
+    default: 'false'
+  quota-project:
+    description: Project billed for Cloud SQL Admin API quota, empty for the credentials' own project
+    default: ''
+  version:
+    description: Cloud SQL Auth Proxy release to download
+    default: v2.24.1
+  sha256:
+    description: SHA-256 of that release's linux.amd64 binary, as listed in its GitHub release notes. Change it with version
+    default: fae2766aac9d614a2bdef2f2a7778f3d054f3acd5ff07a81a9e300bd471512eb
+  database:
+    description: Database name. When set, DATABASE_URL is exported to the job's later steps
+    default: ''
+  user:
+    description: Database user for DATABASE_URL, required with database
+    default: ''
+  password-secret:
+    description: Secret Manager secret holding the user's password, as a name in the gcloud project or projects/P/secrets/S. Empty for IAM auth. Read with the gcloud that auth and setup-gcloud configured
+    default: ''
+
+runs:
+  using: composite
+  steps:
+    - name: Start the proxy
+      shell: bash
+      env:
+        INSTANCE: ${{ inputs.instance }}
+        PORT: ${{ inputs.port }}
+        AUTO_IAM_AUTHN: ${{ inputs.auto-iam-authn }}
+        QUOTA_PROJECT: ${{ inputs.quota-project }}
+        PROXY_VERSION: ${{ inputs.version }}
+        PROXY_SHA256: ${{ inputs.sha256 }}
+      run: |
+        set -euo pipefail
+        : "${INSTANCE:?}" "${PORT:?}" "${PROXY_VERSION:?}" "${PROXY_SHA256:?}"
+        bin="$RUNNER_TEMP/cloud-sql-proxy"
+        log="$RUNNER_TEMP/cloud-sql-proxy.log"
+
+        command -v pg_isready >/dev/null || { sudo apt-get update && sudo apt-get install -y --no-install-recommends postgresql-client; }
+
+        curl -sSfL -o "$bin" "https://storage.googleapis.com/cloud-sql-connectors/cloud-sql-proxy/$PROXY_VERSION/cloud-sql-proxy.linux.amd64"
+        echo "$PROXY_SHA256  $bin" | sha256sum --strict -c -
+        chmod +x "$bin"
+
+        flags=(--port "$PORT")
+        if [ "$AUTO_IAM_AUTHN" = true ]; then flags+=(--auto-iam-authn); fi
+        if [ -n "$QUOTA_PROJECT" ]; then flags+=(--quota-project "$QUOTA_PROJECT"); fi
+
+        # Detached output, or the backgrounded proxy holds the step's output pipe open and the step never ends.
+        "$bin" "${flags[@]}" "$INSTANCE" >"$log" 2>&1 &
+        pid=$!
+
+        for _ in $(seq 1 30); do
+          pg_isready -q -h 127.0.0.1 -p "$PORT" && exit 0
+          kill -0 "$pid" 2>/dev/null || break
+          sleep 1
+        done
+
+        echo "::error::Cloud SQL Auth Proxy never became ready on 127.0.0.1:$PORT"
+        cat "$log" >&2
+        exit 1
+
+    - name: Export DATABASE_URL
+      if: inputs.database != ''
+      shell: bash
+      env:
+        PORT: ${{ inputs.port }}
+        DATABASE: ${{ inputs.database }}
+        DB_USER: ${{ inputs.user }}
+        PASSWORD_SECRET: ${{ inputs.password-secret }}
+      run: |
+        set -euo pipefail
+        : "${PORT:?}" "${DATABASE:?}" "${DB_USER:?user is required with database}"
+        enc() { jq -rn --arg v "$1" '$v|@uri'; }
+
+        auth=$(enc "$DB_USER")
+        db=$(enc "$DATABASE")
+
+        if [ -n "$PASSWORD_SECRET" ]; then
+          if [[ $PASSWORD_SECRET == projects/* ]]; then
+            password=$(gcloud secrets versions access "$PASSWORD_SECRET/versions/latest")
+          else
+            password=$(gcloud secrets versions access latest --secret="$PASSWORD_SECRET")
+          fi
+          : "${password:?$PASSWORD_SECRET is empty}"
+          password_enc=$(enc "$password")
+          # The runner unescapes %25, %0D and %0A in add-mask data, so a bare echo garbles % and masks only the first line.
+          mask() { local v=${1//'%'/%25}; v=${v//$'\r'/%0D}; echo "::add-mask::${v//$'\n'/%0A}"; }
+          mask "$password"
+          mask "$password_enc"
+          auth+=":$password_enc"
+        fi
+
+        echo "DATABASE_URL=postgresql://$auth@127.0.0.1:$PORT/$db" >> "$GITHUB_ENV"
