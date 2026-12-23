@@ -4,7 +4,7 @@ Shared GitHub Actions steps for BrandBolt repos.
 
 | Action | Does |
 | --- | --- |
-| `vercel-deploy` | Prebuilt Vercel deploy: prod on `main`, `dev.<apex>` on `dev`, `pr-N.dev.<apex>` per PR linked in a PR comment, preview teardown when the PR closes. Fails if source maps land in public output. Optional `packages-token` (reads `@brandbolt-dev` packages from GitHub Packages) and `sentry-auth-token` (source-map upload during the build) |
+| `vercel-deploy` | Prebuilt Vercel deploy: prod on `main`, `dev.<apex>` on `dev`, `pr-N.dev.<apex>` per PR linked in a PR comment, preview teardown when the PR closes. Uses pnpm when the repo has a `pnpm-lock.yaml`, npm otherwise. Fails if source maps land in public output. Optional `packages-token` (reads `@brandbolt-dev` packages from GitHub Packages) and `sentry-auth-token` (source-map upload during the build) |
 | `purge-cloudflare-cache` | Purges a whole Cloudflare zone |
 | `cloud-run-build` | Builds a `linux/amd64` image from the caller's checkout and pushes it to Artifact Registry under one or more tags, authenticating through Workload Identity Federation with a short-lived token (no credentials file in the build context). Outputs the image pinned by digest. `build-args` must never carry secrets |
 | `cloud-run-deploy` | Deploys a tagged or digest-pinned image to a Cloud Run service with pass-through `deploy-flags`, optionally routes all traffic to the new revision (`to-latest`), warns when the new revision gets no traffic, and outputs the URL and revision |
