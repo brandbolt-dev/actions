@@ -1,5 +1,5 @@
 name: Purge Cloudflare cache
-description: Purges the given URLs from a Cloudflare zone's cache, or everything in the zone when none are given.
+description: Purges the given URLs or prefixes from a Cloudflare zone's cache, or everything in the zone when neither is given.
 
 inputs:
   token:
@@ -9,7 +9,10 @@ inputs:
     description: Cloudflare zone id
     required: true
   files:
-    description: Whitespace-separated URLs to purge. When empty, everything cached in the zone is purged.
+    description: Whitespace-separated URLs to purge. Leaves the copies Cloudflare caches per Origin header, so use prefixes for assets other sites load.
+    default: ''
+  prefixes:
+    description: Whitespace-separated prefixes to purge without a scheme, such as example.com/app.js. Covers every cached copy. Cannot be combined with files.
     default: ''
 
 runs:
@@ -21,10 +24,16 @@ runs:
         CF_PURGE_API_KEY: ${{ inputs.token }}
         CF_ZONE_ID: ${{ inputs.zone-id }}
         FILES: ${{ inputs.files }}
+        PREFIXES: ${{ inputs.prefixes }}
       run: |
         set -euo pipefail
         : "${CF_ZONE_ID:?}" "${CF_PURGE_API_KEY:?}"
-        body=$(jq -nc --arg files "$FILES" '[$files | scan("\\S+")] | if length > 0 then {files: .} else {purge_everything: true} end')
+        body=$(jq -nc --arg files "$FILES" --arg prefixes "$PREFIXES" '
+          {files: [$files | scan("\\S+")], prefixes: [$prefixes | scan("\\S+")]}
+          | with_entries(select(.value != []))
+          | if length > 1 then error("Set files or prefixes, not both")
+            elif length == 1 then .
+            else {purge_everything: true} end')
         response=$(curl -sS --max-time 30 -X POST "https://api.cloudflare.com/client/v4/zones/$CF_ZONE_ID/purge_cache" \
           -H "Authorization: Bearer $CF_PURGE_API_KEY" \
           -H 'Content-Type: application/json' \
